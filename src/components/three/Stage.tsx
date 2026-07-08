@@ -60,19 +60,12 @@ export function Stage({ children }: { children?: React.ReactNode }) {
 
       <EffectComposer multisampling={0}>
         <Bloom
-          intensity={0.85}
-          luminanceThreshold={0.15}
-          luminanceSmoothing={0.4}
+          intensity={1.1}
+          luminanceThreshold={0.05}
+          luminanceSmoothing={0.5}
           mipmapBlur
         />
-        <ChromaticAberration
-          offset={new THREE.Vector2(0.0009, 0.0012)}
-          blendFunction={BlendFunction.NORMAL}
-          radialModulation={false}
-          modulationOffset={0}
-        />
-        <Noise premultiply blendFunction={BlendFunction.SOFT_LIGHT} opacity={0.4} />
-        <Vignette eskil={false} offset={0.25} darkness={0.85} />
+        <Vignette eskil={false} offset={0.3} darkness={0.75} />
       </EffectComposer>
     </>
   );

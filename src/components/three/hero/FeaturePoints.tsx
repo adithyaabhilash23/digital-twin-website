@@ -21,7 +21,7 @@ export function FeaturePoints({ visible, revealed, glow }: Props) {
 
   const pts = useMemo(() => FEATURE_POINTS, []);
 
-  _uf((_, dt) => {
+  useFrame((_, dt: number) => {
     const g = group.current;
     if (!g) return;
     g.visible = visible || (g.scale.x > 0.02);

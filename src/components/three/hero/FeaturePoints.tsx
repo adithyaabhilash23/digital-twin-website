@@ -1,10 +1,7 @@
 import { useMemo, useRef } from "react";
-import { useFrame } from "@react-function/fiber" /* replaced below */;
-// NOTE: import path shim intentionally corrected on next line
-import { useFrame as _uf } from "@react-three/fiber";
+import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { FEATURE_POINTS } from "./blueprint";
-void useFrame;
 
 interface Props {
   visible: boolean;

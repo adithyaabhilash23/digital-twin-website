@@ -58,6 +58,16 @@ export function ParticleProtagonist({ count = 22000 }: Props) {
 
   const currentTarget = useRef<AttractorId>("logo");
 
+  // Beats where a hero object is on screen — particles should recede to
+  // ~35% opacity and ~70% size, orbiting the hero rather than replacing it.
+  const HERO_BEATS = new Set([
+    "phoneRise","phoneDock","floorPlan","phoneScan","featureDetect",
+    "nnToTwin","buildingReveal","peopleWalk",
+    "multiCam","reid","locateTarget",
+  ]);
+  const targetOpacity = useRef(1);
+  const targetSizeMul = useRef(1);
+
   useFrame((_, dt) => {
     const p = globalProgress.get();
     const beat = findBeat(p);

@@ -1,17 +1,18 @@
 import { Stage } from "./Stage";
 import { ParticleProtagonist } from "./ParticleProtagonist";
 import { CameraRig } from "./CameraRig";
+import { HeroDirector } from "./HeroDirector";
 
 /**
- * Single 3D scene. The particle protagonist is the only persistent visible
- * object — every "scene" of the film is the protagonist reshaping itself.
- * Camera & atmosphere are timeline-driven inside their own components.
+ * Single 3D scene. Hero objects are the subject of every beat; the particle
+ * protagonist orbits them as continuous cinematic effect.
  */
 export function Scene3D() {
   return (
     <Stage>
       <CameraRig />
-      <ParticleProtagonist count={22000} />
+      <HeroDirector />
+      <ParticleProtagonist count={18000} />
     </Stage>
   );
 }

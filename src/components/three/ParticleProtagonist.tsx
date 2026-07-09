@@ -120,7 +120,15 @@ export function ParticleProtagonist({ count = 22000 }: Props) {
     const base =
       beat.protagonist === "logo" || beat.protagonist === "halo" ? 0.06 :
       beat.protagonist === "voxels" ? 0.038 : 0.034;
-    material.size = base + Math.sin(performance.now() * 0.002) * 0.003;
+
+    // Recede when a hero object owns the stage.
+    const hero = HERO_BEATS.has(beat.id);
+    const opTarget = hero ? 0.38 : 1.0;
+    const sizeMulTarget = hero ? 0.7 : 1.0;
+    targetOpacity.current += (opTarget - targetOpacity.current) * Math.min(1, dt * 3);
+    targetSizeMul.current += (sizeMulTarget - targetSizeMul.current) * Math.min(1, dt * 3);
+    material.opacity = targetOpacity.current;
+    material.size = (base + Math.sin(performance.now() * 0.002) * 0.003) * targetSizeMul.current;
   });
 
   return <primitive object={points} />;

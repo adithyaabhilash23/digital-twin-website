@@ -1,8 +1,11 @@
 import { motion, useTransform, type MotionValue } from "framer-motion";
 import { ACTS, BEATS, findAct, findBeat } from "../lib/timeline";
-import { remap } from "../lib/easings";
 import { useEffect, useState } from "react";
 import { globalProgress } from "../hooks/useScrollProgress";
+import { SearchSurface } from "./overlay/SearchSurface";
+import { ReasoningPipeline } from "./overlay/ReasoningPipeline";
+import { ReidBoard } from "./overlay/ReidBoard";
+import { ResultPanel } from "./overlay/ResultPanel";
 
 interface Props {
   progress: MotionValue<number>;

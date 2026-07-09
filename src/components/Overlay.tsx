@@ -80,7 +80,7 @@ export function Overlay({ progress }: Props) {
       <ScrollHint progress={progress} />
 
       {/* Beat-specific composited UI */}
-      <BeatUI beatId={currentBeat.id} />
+      <BeatUI beatId={currentBeat.id} progress={progress} />
 
       {/* Progress bar (thin, minimal) */}
       <ProgressBar progress={progress} />

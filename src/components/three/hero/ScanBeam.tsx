@@ -1,47 +1,57 @@
-import { useRef } from "react";
+import { useRef, type MutableRefObject } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
+import { STAGE_BASE_Y } from "./blueprint";
+import type { HeroRuntimeState } from "../HeroDirector";
 
 interface Props {
-  visible: boolean;
-  /** 0..1 sweep position matched to FloorPlan.scanX */
-  scanX: number;
+  stateRef: MutableRefObject<HeroRuntimeState>;
 }
 
+const UP = new THREE.Vector3(0, 1, 0);
+const tmpTarget = new THREE.Vector3();
+const tmpDir = new THREE.Vector3();
+const tmpMid = new THREE.Vector3();
+const tmpQuat = new THREE.Quaternion();
+
 /**
- * Volumetric-ish scan cone from the phone (upper-right) down onto the floor
- * plan below. Explicitly anchors the "phone scans plan" relationship.
+ * Volumetric scan cone strictly anchored from Phone's bottom emitter world position
+ * down onto the sweeping scan line on the FloorPlan surface (zero clipping behind chassis).
  */
-export function ScanBeam({ visible, scanX }: Props) {
+export function ScanBeam({ stateRef }: Props) {
   const mesh = useRef<THREE.Mesh>(null);
   const mat = useRef<THREE.MeshBasicMaterial>(null);
 
-  useFrame((_, dt) => {
+  useFrame(() => {
     const m = mesh.current;
-    if (!m) return;
-    const targetOpacity = visible ? 0.35 : 0;
-    if (mat.current) {
-      mat.current.opacity += (targetOpacity - mat.current.opacity) * Math.min(1, dt * 5);
-    }
-    m.visible = (mat.current?.opacity ?? 0) > 0.01;
+    const material = mat.current;
+    if (!m || !material) return;
 
-    // Phone lives at approx (0, 0.6, 0.4) rotated forward. Beam goes down.
-    const targetX = -1.7 + scanX * 3.4;
-    // Aim the beam's bottom endpoint at the current scan-line X on the plan (y = -0.4).
-    m.position.set((0 + targetX) / 2, 0.1, 0.2);
-    // rotate around Z so top stays near phone, bottom follows scanX
-    const dx = targetX - 0;
-    const dy = -0.4 - 0.6;
-    const angle = Math.atan2(dx, -dy); // deviation from straight down
-    m.rotation.z = angle;
-    const length = Math.hypot(dx, dy);
-    m.scale.set(1, length / 1.0, 1);
+    const { beamVis, beamAlpha, beamOrigin, planScan } = stateRef.current;
+    const opacity = beamVis ? beamAlpha * 0.2 : 0;
+    material.opacity = opacity;
+    m.visible = opacity > 0.004;
+    if (!m.visible) return;
+
+    // Cone apex points at +Y; aim +Y toward beamOrigin and base toward FloorPlan scan line.
+    const scanX = -1.6 + planScan * 3.2;
+    tmpTarget.set(scanX, STAGE_BASE_Y + 0.015, 0.0);
+
+    tmpDir.copy(beamOrigin).sub(tmpTarget);
+    const length = Math.max(0.05, tmpDir.length());
+    tmpDir.multiplyScalar(1 / length);
+
+    tmpMid.copy(beamOrigin).add(tmpTarget).multiplyScalar(0.5);
+    tmpQuat.setFromUnitVectors(UP, tmpDir);
+
+    m.position.copy(tmpMid);
+    m.quaternion.copy(tmpQuat);
+    m.scale.set(1, length, 1);
   });
 
   return (
-    <mesh ref={mesh} visible={false}>
-      {/* cone points down: apex at +y, base at -y */}
-      <coneGeometry args={[0.35, 1.0, 24, 1, true]} />
+    <mesh ref={mesh} visible={false} renderOrder={4}>
+      <coneGeometry args={[0.28, 1.0, 24, 1, true]} />
       <meshBasicMaterial
         ref={mat}
         color="#ffb84d"
@@ -50,7 +60,7 @@ export function ScanBeam({ visible, scanX }: Props) {
         depthWrite={false}
         side={THREE.DoubleSide}
         blending={THREE.AdditiveBlending}
-        toneMapped={false}
+        toneMapped
       />
     </mesh>
   );

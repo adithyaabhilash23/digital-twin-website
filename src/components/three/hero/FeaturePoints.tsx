@@ -1,54 +1,59 @@
-import { useMemo, useRef } from "react";
+import { useRef, type MutableRefObject } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
-import { FEATURE_POINTS } from "./blueprint";
+import { FEATURE_POINTS, STAGE_BASE_Y } from "./blueprint";
+import { dampValue } from "../../../lib/easings";
+import type { HeroRuntimeState } from "../HeroDirector";
 
 interface Props {
-  visible: boolean;
-  /** how many points are 'detected' so far: 0..1 (matches scan sweep) */
-  revealed: number;
-  /** brightness envelope 0..1 */
-  glow: number;
+  stateRef: MutableRefObject<HeroRuntimeState>;
 }
 
 /**
- * Persistent detected-feature dots on the floorplan. Same coordinates are
- * reused by NeuralNet.tsx and Building.tsx so the throughline holds.
+ * Detected feature rings lifted +0.055 along FloorPlan normal with polygonOffset
+ * and depthWrite={false} so they never Z-fight with blueprint lines.
  */
-export function FeaturePoints({ visible, revealed, glow }: Props) {
+export function FeaturePoints({ stateRef }: Props) {
   const group = useRef<THREE.Group>(null);
-  const meshes = useRef<THREE.Mesh[]>([]);
+  const meshes = useRef<Array<THREE.Mesh | null>>([]);
 
-  const pts = useMemo(() => FEATURE_POINTS, []);
-
-  useFrame((_state, dt) => {
+  useFrame((_, dt) => {
     const g = group.current;
     if (!g) return;
-    g.visible = visible || (g.scale.x > 0.02);
-    const s = g.scale.x + ((visible ? 1 : 0) - g.scale.x) * Math.min(1, dt * 6);
-    g.scale.setScalar(Math.max(0.001, s));
+    const clampedDt = Math.min(Math.max(dt, 0), 0.05);
+    const { featVis, featAlpha, featReveal, featGlow } = stateRef.current;
 
-    const n = pts.length;
-    const cutoff = revealed * n;
+    const alpha = featVis ? featAlpha : 0;
+    g.visible = alpha > 0.005;
+    if (!g.visible) return;
+
+    const cutoff = featReveal * FEATURE_POINTS.length;
     for (let i = 0; i < meshes.current.length; i++) {
       const m = meshes.current[i];
       if (!m) continue;
       const on = i < cutoff ? 1 : 0;
       const mat = m.material as THREE.MeshBasicMaterial;
-      const target = on * (0.8 + glow * 0.2);
-      mat.opacity += (target - mat.opacity) * Math.min(1, dt * 8);
-      const scale = 0.6 + mat.opacity * 0.6;
-      m.scale.setScalar(scale);
+      const target = on * alpha * (0.65 + featGlow * 0.35);
+      mat.opacity = dampValue(mat.opacity, target, 11.0, clampedDt);
+      m.scale.setScalar(0.65 + (mat.opacity / Math.max(0.01, alpha)) * 0.45);
     }
   });
 
   return (
-    <group ref={group} rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.38, 0]}>
-      {pts.map((p, i) => (
+    <group
+      ref={group}
+      rotation={[-Math.PI / 2, 0, 0]}
+      position={[0, STAGE_BASE_Y + 0.055, 0]}
+      visible={false}
+    >
+      {FEATURE_POINTS.map((p, i) => (
         <mesh
           key={i}
-          ref={(el) => { if (el) meshes.current[i] = el; }}
-          position={[p.x, p.z, 0.03]}
+          ref={(el) => {
+            meshes.current[i] = el;
+          }}
+          position={[p.x, p.z, 0]}
+          renderOrder={5}
         >
           <ringGeometry args={[0.028, 0.052, 20]} />
           <meshBasicMaterial
@@ -56,8 +61,8 @@ export function FeaturePoints({ visible, revealed, glow }: Props) {
             transparent
             opacity={0}
             depthWrite={false}
-            toneMapped={false}
-            blending={THREE.AdditiveBlending}
+            polygonOffset
+            polygonOffsetFactor={-2}
           />
         </mesh>
       ))}

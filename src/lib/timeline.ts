@@ -1,5 +1,6 @@
 // Master timeline: 5 acts, 20 beats. All ranges in normalized [0,1] of the master scroll.
 // Emotion first — beats are sized for pacing, not equal partitioning.
+import { clamp } from "./easings";
 
 export type BeatId =
   | "heroLogo"
@@ -79,7 +80,7 @@ const raw: Array<Omit<Beat, "start" | "end"> & { len: number }> = [
   { id: "peopleWalk", act: "genesis", label: "Inhabit", caption: "Life moves through it.", protagonist: "motes", len: 1.4 },
   // Act IV — Intention (neutral + UI magenta, dolly-in)
   { id: "searchBar", act: "intention", label: "Ask", caption: "Speak to the world.", protagonist: "motes", len: 1.0 },
-  { id: "queryType", act: "intention", label: "Query", caption: "\"Find the person in the red jacket, floor 2, last hour.\"", protagonist: "tokens", len: 1.4 },
+  { id: "queryType", act: "intention", label: "Query", caption: '"Find the person in the red jacket, floor 2, last hour."', protagonist: "tokens", len: 1.4 },
   { id: "scrollBridge", act: "intention", label: "Cross", caption: "Intent enters the machine.", protagonist: "tokens", len: 0.8 },
   { id: "aiReason", act: "intention", label: "Reason", caption: "Steps assemble.", protagonist: "chips", len: 1.3 },
   { id: "nnActivate", act: "intention", label: "Ignite", caption: "The network wakes.", protagonist: "pulses", len: 1.1 },
@@ -101,11 +102,11 @@ export const BEATS: Beat[] = raw.map((b) => {
 });
 
 const actMeta: Record<ActId, { index: number; title: string; intent: string; hue: number }> = {
-  arrival:    { index: 1, title: "Arrival",    intent: "The product announces itself",     hue: 0.60 },
-  perception: { index: 2, title: "Perception", intent: "The machine learns to see",        hue: 0.50 },
-  genesis:    { index: 3, title: "Genesis",    intent: "A world is built",                 hue: 0.08 },
-  intention:  { index: 4, title: "Intention",  intent: "The human asks",                   hue: 0.85 },
-  revelation: { index: 5, title: "Revelation", intent: "The AI finds the answer",          hue: 0.58 },
+  arrival:    { index: 1, title: "Arrival",    intent: "The product announces itself", hue: 0.60 },
+  perception: { index: 2, title: "Perception", intent: "The machine learns to see",    hue: 0.50 },
+  genesis:    { index: 3, title: "Genesis",    intent: "A world is built",             hue: 0.08 },
+  intention:  { index: 4, title: "Intention",  intent: "The human asks",               hue: 0.85 },
+  revelation: { index: 5, title: "Revelation", intent: "The AI finds the answer",      hue: 0.58 },
 };
 
 export const ACTS: Act[] = (Object.keys(actMeta) as ActId[]).map((id) => {
@@ -118,13 +119,31 @@ export const ACTS: Act[] = (Object.keys(actMeta) as ActId[]).map((id) => {
   };
 });
 
+/** Beats with dense foreground cards where camera parallax eases down for readability. */
+export const HIGH_FOCUS_UI_BEATS: ReadonlySet<BeatId> = new Set([
+  "searchBar",
+  "queryType",
+  "scrollBridge",
+  "aiReason",
+  "nnActivate",
+  "reid",
+  "resultsUI",
+]);
+
 export const TOTAL_SCROLL_VH = 2500;
 
+export function getBeat(id: BeatId): Beat {
+  return BEATS.find((b) => b.id === id)!;
+}
+
 export function findBeat(p: number): Beat {
-  for (const b of BEATS) if (p >= b.start && p <= b.end) return b;
+  const clamped = clamp(p, 0, 1);
+  for (const b of BEATS) if (clamped >= b.start && clamped <= b.end) return b;
   return BEATS[BEATS.length - 1];
 }
+
 export function findAct(p: number): Act {
-  for (const a of ACTS) if (p >= a.start && p <= a.end) return a;
+  const clamped = clamp(p, 0, 1);
+  for (const a of ACTS) if (clamped >= a.start && clamped <= a.end) return a;
   return ACTS[ACTS.length - 1];
 }

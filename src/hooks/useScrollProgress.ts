@@ -1,30 +1,40 @@
 import { useEffect } from "react";
-import { motionValue, useMotionValue, useMotionValueEvent, useScroll, useSpring } from "framer-motion";
+import {
+  motionValue,
+  useScroll,
+  useSpring,
+  useTransform,
+  type MotionValue,
+} from "framer-motion";
+import { clamp } from "../lib/easings";
 
 /**
- * Damped scroll progress in [0,1]. Reads from window scroll (a tall spacer
- * lives in the DOM). Returns both the raw and damped MotionValues.
+ * Responsive damped scroll progress strictly clamped to [0, 1].
+ * Tuned for silky wheel ticks with minimal double-smoothing lag against
+ * CameraRig and hero exponential damping.
  */
 export function useScrollProgress() {
   const { scrollYProgress } = useScroll();
   const damped = useSpring(scrollYProgress, {
-    stiffness: 90,
-    damping: 24,
-    mass: 0.6,
-    restDelta: 0.0005,
+    stiffness: 180,
+    damping: 30,
+    mass: 0.4,
+    restDelta: 0.0001,
+    restSpeed: 0.0001,
   });
-  return { raw: scrollYProgress, progress: damped };
+  const clamped = useTransform(damped, (v) => clamp(v, 0, 1));
+  return { raw: scrollYProgress, progress: clamped };
 }
 
-/** Standalone MotionValue that mirrors damped scroll — used outside React tree. */
+/** Standalone MotionValue mirroring clamped damped scroll — read by R3F useFrame loops. */
 export const globalProgress = motionValue(0);
 
-export function useMirrorProgressToGlobal(p: ReturnType<typeof useScrollProgress>["progress"]) {
-  useMotionValueEvent(p, "change", (v) => globalProgress.set(v));
-}
-
-/** Fallback stub to keep imports stable if unused. */
-export function _touch() {
-  useMotionValue(0);
-  useEffect(() => {}, []);
+export function useMirrorProgressToGlobal(p: MotionValue<number>) {
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    globalProgress.set(clamp(p.get(), 0, 1));
+    return p.on("change", (v) => {
+      globalProgress.set(clamp(v, 0, 1));
+    });
+  }, [p]);
 }

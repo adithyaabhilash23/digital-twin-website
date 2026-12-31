@@ -4,6 +4,9 @@
 // that rise. Coordinates live in the XZ plane (Y is up); the floorplan sits
 // on the ground plane and rotates -90° X to lay flat when needed.
 
+/** Shared world-space anchor elevation matching FloorPlan, FeaturePoints, NeuralNet, Building, and People. */
+export const STAGE_BASE_Y = -0.52;
+
 export interface WallSeg {
   x1: number; z1: number;
   x2: number; z2: number;

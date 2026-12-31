@@ -1,11 +1,15 @@
 import * as THREE from "three";
+import { smoothstep } from "../../lib/easings";
 
 /**
- * Attractor fields for the Particle Protagonist.
- * Each function fills a Float32Array of length N*3 with target positions and
- * (optionally) writes a per-particle color into a Float32Array of length N*3.
- * All targets live roughly within a unit cube around origin; the CameraRig
- * frames them.
+ * Attractor fields for the 18,000-particle protagonist.
+ * - Slide 1 ("DT") features bold, thickened strokes (~68% of particles) plus
+ *   a 32% uniform full-viewport 3D ambient starfield.
+ * - Non-motif hero/UI beats use a stratified-random uniform 3D field spanning
+ *   both desktop (1440x900) and portrait mobile (390x844) frustums with gentle
+ *   center Z-depth push so hero objects and obsidian glass cards stay crisp.
+ * - Motif beats combine 20–30% looser breathing-room geometry with 35–40%
+ *   uniform 3D background dispersion.
  */
 
 export type AttractorId =
@@ -31,9 +35,20 @@ type Filler = (positions: Float32Array, colors: Float32Array, count: number) => 
 const c = new THREE.Color();
 const tmp = new THREE.Vector3();
 
-// Utility: golden-ratio Fibonacci sphere sample
+// Deterministic PRNG (mulberry32) so stratified sampling stays reproducible and clump-free.
+function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 function fib(i: number, n: number, out: THREE.Vector3, r = 1) {
-  const phi = Math.acos(1 - 2 * (i + 0.5) / n);
+  const phi = Math.acos(1 - (2 * (i + 0.5)) / n);
   const theta = Math.PI * (1 + Math.sqrt(5)) * i;
   out.set(
     r * Math.cos(theta) * Math.sin(phi),
@@ -42,301 +57,608 @@ function fib(i: number, n: number, out: THREE.Vector3, r = 1) {
   );
 }
 
-// LOGO: a stylized "DT" mark rendered from analytic strokes.
+interface BgOptions {
+  boundsX?: number;
+  boundsY?: number;
+  minZ?: number;
+  maxZ?: number;
+  hue: number;
+  hueSpread?: number;
+  sat: number;
+  light: number;
+  hdrBoost?: number;
+  seed: number;
+  /** Gentle Z-push behind center screen column so hero meshes & UI cards stay unobstructed. */
+  centerPushZ?: number;
+}
+
+/**
+ * Reusable stratified-random uniform 3D background field helper.
+ * Fills indices [startIdx, endIdx) evenly across a jittered 3D lattice with
+ * shuffled cell indices — zero Gaussian clumping and zero hollow ring artifacts.
+ */
+export function fillUniformBackground(
+  p: Float32Array,
+  col: Float32Array,
+  startIdx: number,
+  endIdx: number,
+  opts: BgOptions,
+) {
+  const total = Math.max(0, endIdx - startIdx);
+  if (total === 0) return;
+
+  const boundsX = opts.boundsX ?? 6.2;
+  const boundsY = opts.boundsY ?? 4.6;
+  const minZ = opts.minZ ?? -4.4;
+  const maxZ = opts.maxZ ?? 0.55;
+  const spanX = boundsX * 2;
+  const spanY = boundsY * 2;
+  const spanZ = maxZ - minZ;
+  const centerPushZ = opts.centerPushZ ?? 0;
+  const hueSpread = opts.hueSpread ?? 0.04;
+  const hdrBoost = opts.hdrBoost ?? 1.38;
+
+  // Match 3D lattice proportions to the volume aspect ratio.
+  const volume = spanX * spanY * spanZ;
+  const unit = Math.cbrt(volume / total);
+  const nx = Math.max(1, Math.ceil(spanX / unit));
+  const ny = Math.max(1, Math.ceil(spanY / unit));
+  const nz = Math.max(1, Math.ceil(total / (nx * ny)));
+
+  const cellX = spanX / nx;
+  const cellY = spanY / ny;
+  const cellZ = spanZ / nz;
+  const capacity = nx * ny * nz;
+
+  const rng = mulberry32(opts.seed);
+  // Deterministic linear congruential stride visits every cell pseudo-randomly without allocating a huge shuffle array.
+  const stride = Math.max(1, Math.floor(capacity * 0.6180339887) | 1);
+  let stepSeed = stride;
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  while (gcd(stepSeed, capacity) !== 1) stepSeed += 2;
+  const offset = Math.floor(rng() * capacity);
+
+  for (let i = 0; i < total; i++) {
+    const cellIdx = (offset + i * stepSeed) % capacity;
+    const ixCell = cellIdx % nx;
+    const iyCell = Math.floor(cellIdx / nx) % ny;
+    const izCell = Math.floor(cellIdx / (nx * ny));
+
+    const x = -boundsX + (ixCell + 0.04 + rng() * 0.92) * cellX;
+    const y = -boundsY + (iyCell + 0.04 + rng() * 0.92) * cellY;
+    let z = minZ + (izCell + 0.04 + rng() * 0.92) * cellZ;
+
+    // Gently recess center-column particles deeper behind hero objects / obsidian UI cards.
+    if (centerPushZ > 0) {
+      const rx = x / 2.25;
+      const ry = y / 1.45;
+      const r2 = rx * rx + ry * ry;
+      const pushMask = smoothstep(1.25, 0.0, r2);
+      z -= pushMask * centerPushZ;
+    }
+
+    const idx = (startIdx + i) * 3;
+    p[idx] = x;
+    p[idx + 1] = y;
+    p[idx + 2] = z;
+
+    // Natural celestial luminance variation across deep vs foreground stars.
+    const depthNorm = (z - (minZ - centerPushZ)) / (spanZ + centerPushZ);
+    const sparkle = 0.68 + rng() * 0.56;
+    const boost = hdrBoost * (0.72 + 0.42 * Math.max(0, Math.min(1, depthNorm))) * sparkle;
+    const h = (((opts.hue + (rng() - 0.5) * hueSpread) % 1) + 1) % 1;
+    c.setHSL(h, opts.sat, opts.light);
+    col[idx] = c.r * boost;
+    col[idx + 1] = c.g * boost;
+    col[idx + 2] = c.b * boost;
+  }
+}
+
+/** Generate a wide uniformly random initial starfield spanning full camera frustum & beyond. */
+export function fillInitialRandomStarfield(p: Float32Array, col: Float32Array, count: number) {
+  fillUniformBackground(p, col, 0, count, {
+    boundsX: 6.4,
+    boundsY: 4.6,
+    minZ: -3.8,
+    maxZ: 2.1,
+    hue: 0.59,
+    hueSpread: 0.08,
+    sat: 0.62,
+    light: 0.72,
+    hdrBoost: 1.48,
+    seed: 101,
+  });
+}
+
+// LOGO: bold, thickened "DT" emblem (~68% of particles, 1.65–1.95x HDR boost)
+// plus 32% uniform 3D background field. Crisp hollow counter inside "D" and generous D/T gap.
 const logo: Filler = (p, col, n) => {
-  // Two glyph strokes drawn as parametric paths.
-  const stroke = (t: number, glyph: 0 | 1) => {
-    // glyph 0 = D, glyph 1 = T
-    if (glyph === 0) {
-      // vertical bar
-      if (t < 0.35) {
-        const u = t / 0.35;
-        return new THREE.Vector3(-0.9, u * 1.2 - 0.6, 0);
-      }
-      // half-circle
-      const u = (t - 0.35) / 0.65;
-      const a = -Math.PI / 2 + u * Math.PI;
-      return new THREE.Vector3(-0.9 + Math.cos(a) * 0.6, Math.sin(a) * 0.6, 0);
+  const rng = mulberry32(42);
+  const logoCount = Math.floor(n * 0.68);
+
+  // Stroke segments weighted roughly by surface area for even bold density:
+  // 0: D vertical stem, 1: D top shoulder, 2: D bottom shoulder,
+  // 3: D outer circular bowl, 4: T top crossbar, 5: T vertical stem.
+  const weights = [0.19, 0.04, 0.04, 0.34, 0.2, 0.19];
+  const cum: number[] = [];
+  let acc = 0;
+  for (let w = 0; w < weights.length; w++) {
+    acc += weights[w];
+    cum.push(acc);
+  }
+
+  for (let i = 0; i < logoCount; i++) {
+    const pick = rng();
+    let x = 0;
+    let y = 0;
+    // Cross-section coordinate in [-1, 1] used to sculpt slightly brighter hot core.
+    let cross = 0;
+
+    // Triangular-blended offset fills thick strokes cleanly with a denser glowing spine.
+    const sampleBand = () => {
+      const a = rng() * 2 - 1;
+      const b = rng() * 2 - 1;
+      return (a * 0.65 + b * 0.35);
+    };
+
+    if (pick < cum[0]) {
+      // "D" vertical stem: bold half-width 0.095 (total ~0.19 vs hairline before).
+      const u = rng();
+      cross = sampleBand();
+      x = -0.96 + cross * 0.095;
+      y = -0.54 + u * 1.08 + (rng() - 0.5) * 0.015;
+    } else if (pick < cum[1]) {
+      // "D" top shoulder
+      const u = rng();
+      cross = sampleBand();
+      x = -0.96 + u * 0.18;
+      y = 0.525 + cross * 0.09;
+    } else if (pick < cum[2]) {
+      // "D" bottom shoulder
+      const u = rng();
+      cross = sampleBand();
+      x = -0.96 + u * 0.18;
+      y = -0.525 + cross * 0.09;
+    } else if (pick < cum[3]) {
+      // "D" half-circle bowl — outer radius leaves a wide crisp hollow counter.
+      const a = -Math.PI / 2 + rng() * Math.PI;
+      cross = sampleBand();
+      const r = 0.525 + cross * 0.09;
+      x = -0.78 + Math.cos(a) * r;
+      y = Math.sin(a) * r;
+    } else if (pick < cum[4]) {
+      // "T" top crossbar (clean gap from D right edge -0.165 to T left edge +0.12)
+      const u = rng();
+      cross = sampleBand();
+      x = 0.14 + u * 0.96;
+      y = 0.525 + cross * 0.094;
     } else {
-      // T top bar
-      if (t < 0.4) {
-        const u = t / 0.4;
-        return new THREE.Vector3(0.3 + u * 1.0, 0.6, 0);
-      }
-      // T stem
-      const u = (t - 0.4) / 0.6;
-      return new THREE.Vector3(0.8, 0.6 - u * 1.2, 0);
+      // "T" vertical stem
+      const u = rng();
+      cross = sampleBand();
+      x = 0.62 + cross * 0.095;
+      y = -0.54 + u * 1.06 + (rng() - 0.5) * 0.015;
     }
-  };
-  for (let i = 0; i < n; i++) {
-    const glyph: 0 | 1 = i % 2 === 0 ? 0 : 1;
-    const t = ((i * 1.0) / n) * 2 % 1;
-    const v = stroke(t, glyph);
-    // jitter for softness
-    v.x += (Math.random() - 0.5) * 0.02;
-    v.y += (Math.random() - 0.5) * 0.02;
-    v.z += (Math.random() - 0.5) * 0.02;
-    p[i * 3] = v.x; p[i * 3 + 1] = v.y; p[i * 3 + 2] = v.z;
-    c.setHSL(0.60, 0.6, 0.7);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+
+    // Subtle sculpted Z-depth volume around [-0.10, +0.10].
+    const z = (rng() * 2 - 1) * 0.1;
+
+    const idx = i * 3;
+    p[idx] = x;
+    p[idx + 1] = y;
+    p[idx + 2] = z;
+
+    // Extra HDR luminance on Slide 1 "DT" core (1.42x rim → 1.64x spine) preserving crisp grain inside strokes.
+    const coreWeight = 1 - Math.abs(cross);
+    const hdr = 1.42 + coreWeight * 0.22;
+    const h = 0.58 + (x + 1) * 0.018 + (rng() - 0.5) * 0.015;
+    const l = 0.68 + coreWeight * 0.08;
+    c.setHSL(h, 0.56, l);
+    col[idx] = c.r * hdr;
+    col[idx + 1] = c.g * hdr;
+    col[idx + 2] = c.b * hdr;
   }
+
+  // Remaining 32% fills the entire viewport uniformly with celestial depth.
+  fillUniformBackground(p, col, logoCount, n, {
+    boundsX: 6.2,
+    boundsY: 4.5,
+    minZ: -4.2,
+    maxZ: 0.75,
+    hue: 0.59,
+    hueSpread: 0.06,
+    sat: 0.62,
+    light: 0.68,
+    hdrBoost: 1.32,
+    seed: 102,
+    centerPushZ: 0.75,
+  });
 };
 
-// PHONE: rounded rectangle prism (dust settling into a phone silhouette).
-const phone: Filler = (p, col, n) => {
-  const w = 0.5, h = 1.0, d = 0.06, r = 0.08;
-  for (let i = 0; i < n; i++) {
-    const face = Math.random();
-    let x = (Math.random() * 2 - 1) * (w - r);
-    let y = (Math.random() * 2 - 1) * (h - r);
-    let z = face < 0.5 ? d : -d;
-    // rounded corner clip
-    const cx = Math.sign(x) * (w - r);
-    const cy = Math.sign(y) * (h - r);
-    if (Math.abs(x) > w - r && Math.abs(y) > h - r) {
-      const dx = x - cx, dy = y - cy;
-      const len = Math.hypot(dx, dy);
-      if (len > r) { const s = r / len; x = cx + dx * s; y = cy + dy * s; }
-    }
-    p[i * 3] = x + 0.7; p[i * 3 + 1] = y - 0.1; p[i * 3 + 2] = z;
-    c.setHSL(0.58, 0.35, 0.75);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
-  }
-};
+// Non-motif hero & UI beats: full-viewport stratified-random uniform 3D dispersion
+// with gentle center Z-depth push (no cramped rings, no center blobs, zero empty corners).
+const phone: Filler = (p, col, n) =>
+  fillUniformBackground(p, col, 0, n, {
+    boundsX: 6.2,
+    boundsY: 4.6,
+    minZ: -4.2,
+    maxZ: 0.35,
+    hue: 0.58,
+    hueSpread: 0.06,
+    sat: 0.56,
+    light: 0.7,
+    hdrBoost: 1.38,
+    seed: 201,
+    centerPushZ: 1.35,
+  });
 
-// SCAN: a horizontal fan of light sweeping over the floorplan region.
-const scan: Filler = (p, col, n) => {
-  for (let i = 0; i < n; i++) {
-    const t = i / n;
-    const angle = (t - 0.5) * 0.8;
-    const r = 0.2 + Math.random() * 1.2;
-    p[i * 3] = 0.4 + Math.sin(angle) * r;
-    p[i * 3 + 1] = -0.2 + (Math.random() - 0.5) * 0.05;
-    p[i * 3 + 2] = -0.6 + Math.cos(angle) * r * 0.3;
-    c.setHSL(0.5, 0.9, 0.65);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
-  }
-};
+const scan: Filler = (p, col, n) =>
+  fillUniformBackground(p, col, 0, n, {
+    boundsX: 6.4,
+    boundsY: 4.6,
+    minZ: -4.2,
+    maxZ: 0.35,
+    hue: 0.51,
+    hueSpread: 0.06,
+    sat: 0.85,
+    light: 0.65,
+    hdrBoost: 1.38,
+    seed: 202,
+    centerPushZ: 1.5,
+  });
 
-// FEATURES: sparse landing points on a floorplan grid — walls, corners, doors.
-const features: Filler = (p, col, n) => {
-  // Sample from a rectangular floorplan with rooms.
-  const walls: Array<[number, number, number, number]> = [
-    [-1.2, -0.6, 1.2, -0.6], // outer bottom
-    [-1.2, 0.6, 1.2, 0.6],   // outer top
-    [-1.2, -0.6, -1.2, 0.6], // outer left
-    [1.2, -0.6, 1.2, 0.6],   // outer right
-    [0.0, -0.6, 0.0, 0.2],   // inner vertical
-    [-1.2, 0.0, -0.4, 0.0],  // inner horizontal
-    [0.4, 0.2, 1.2, 0.2],
-  ];
-  for (let i = 0; i < n; i++) {
-    const w = walls[i % walls.length];
-    const t = Math.random();
-    const x = w[0] + (w[2] - w[0]) * t + (Math.random() - 0.5) * 0.02;
-    const y = w[1] + (w[3] - w[1]) * t + (Math.random() - 0.5) * 0.02;
-    p[i * 3] = x; p[i * 3 + 1] = y; p[i * 3 + 2] = (Math.random() - 0.5) * 0.02;
-    c.setHSL(0.5, 0.8, 0.6 + Math.random() * 0.2);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
-  }
-};
+const features: Filler = (p, col, n) =>
+  fillUniformBackground(p, col, 0, n, {
+    boundsX: 6.4,
+    boundsY: 4.6,
+    minZ: -4.3,
+    maxZ: 0.35,
+    hue: 0.52,
+    hueSpread: 0.08,
+    sat: 0.78,
+    light: 0.66,
+    hdrBoost: 1.4,
+    seed: 203,
+    centerPushZ: 1.45,
+  });
 
-// GRAPH: neural-net nodes arranged in layered lattice.
+// GRAPH (nnGenerate): 62% looser, airy layered lattice + 38% uniform background field.
 const graph: Filler = (p, col, n) => {
-  const layers = 5, perLayer = 12;
-  for (let i = 0; i < n; i++) {
+  const rng = mulberry32(301);
+  const motifCount = Math.floor(n * 0.62);
+  const layers = 5;
+  const perLayer = 10;
+
+  for (let i = 0; i < motifCount; i++) {
     const nodeIdx = i % (layers * perLayer);
     const L = Math.floor(nodeIdx / perLayer);
     const N = nodeIdx % perLayer;
-    const jitter = 0.06;
-    // clusters around nodes + edges between layers
-    if (Math.random() < 0.55) {
-      p[i * 3]     = (L / (layers - 1) - 0.5) * 2.0 + (Math.random() - 0.5) * jitter;
-      p[i * 3 + 1] = (N / (perLayer - 1) - 0.5) * 1.6 + (Math.random() - 0.5) * jitter;
-      p[i * 3 + 2] = (Math.random() - 0.5) * 0.2;
+    const idx = i * 3;
+
+    if (rng() < 0.58) {
+      p[idx] = (L / (layers - 1) - 0.5) * 4.4 + (rng() - 0.5) * 0.24;
+      p[idx + 1] = (N / (perLayer - 1) - 0.5) * 2.9 + (rng() - 0.5) * 0.22;
+      p[idx + 2] = -0.95 + (rng() - 0.5) * 1.1;
     } else {
       const L2 = Math.min(L + 1, layers - 1);
-      const N2 = Math.floor(Math.random() * perLayer);
-      const t = Math.random();
-      const x1 = (L / (layers - 1) - 0.5) * 2.0;
-      const x2 = (L2 / (layers - 1) - 0.5) * 2.0;
-      const y1 = (N / (perLayer - 1) - 0.5) * 1.6;
-      const y2 = (N2 / (perLayer - 1) - 0.5) * 1.6;
-      p[i * 3]     = x1 + (x2 - x1) * t;
-      p[i * 3 + 1] = y1 + (y2 - y1) * t;
-      p[i * 3 + 2] = (Math.random() - 0.5) * 0.05;
+      const N2 = Math.floor(rng() * perLayer);
+      const t = rng();
+      const x1 = (L / (layers - 1) - 0.5) * 4.4;
+      const x2 = (L2 / (layers - 1) - 0.5) * 4.4;
+      const y1 = (N / (perLayer - 1) - 0.5) * 2.9;
+      const y2 = (N2 / (perLayer - 1) - 0.5) * 2.9;
+      p[idx] = x1 + (x2 - x1) * t + (rng() - 0.5) * 0.08;
+      p[idx + 1] = y1 + (y2 - y1) * t + (rng() - 0.5) * 0.08;
+      p[idx + 2] = -0.95 + (rng() - 0.5) * 0.9;
     }
-    c.setHSL(0.55, 0.7, 0.55 + Math.random() * 0.25);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+
+    c.setHSL(0.55 + (rng() - 0.5) * 0.04, 0.72, 0.62 + rng() * 0.16);
+    col[idx] = c.r * 1.38;
+    col[idx + 1] = c.g * 1.38;
+    col[idx + 2] = c.b * 1.38;
   }
+
+  fillUniformBackground(p, col, motifCount, n, {
+    boundsX: 6.4,
+    boundsY: 4.6,
+    minZ: -4.4,
+    maxZ: 0.4,
+    hue: 0.54,
+    hueSpread: 0.06,
+    sat: 0.68,
+    light: 0.64,
+    hdrBoost: 1.36,
+    seed: 302,
+    centerPushZ: 1.1,
+  });
 };
 
-// TWIN: dense volume — the graph collapses into a building-shaped bounding volume.
+// TWIN (nnToTwin): 62% spacious volumetric twin cloud + 38% uniform background field.
 const twin: Filler = (p, col, n) => {
-  for (let i = 0; i < n; i++) {
-    const x = (Math.random() - 0.5) * 2.0;
-    const y = (Math.random() - 0.5) * 1.6;
-    const z = (Math.random() - 0.5) * 1.0;
-    p[i * 3] = x; p[i * 3 + 1] = y; p[i * 3 + 2] = z;
-    c.setHSL(0.10, 0.35, 0.6);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+  const rng = mulberry32(303);
+  const motifCount = Math.floor(n * 0.62);
+
+  for (let i = 0; i < motifCount; i++) {
+    const idx = i * 3;
+    const shell = rng() < 0.55;
+    let x = (rng() - 0.5) * 3.8;
+    let y = (rng() - 0.5) * 2.4 - 0.1;
+    let z = -0.8 + (rng() - 0.5) * 1.9;
+    if (shell) {
+      // Gently push outward along XZ so building footprint reads clearly inside.
+      const len = Math.max(0.25, Math.hypot(x, z + 0.8));
+      const scale = Math.max(1, 1.55 / len);
+      x *= scale;
+      z = -0.8 + (z + 0.8) * scale;
+    }
+    p[idx] = x;
+    p[idx + 1] = y;
+    p[idx + 2] = z;
+
+    c.setHSL(0.11 + (rng() - 0.5) * 0.05, 0.5, 0.64 + rng() * 0.12);
+    col[idx] = c.r * 1.38;
+    col[idx + 1] = c.g * 1.38;
+    col[idx + 2] = c.b * 1.38;
   }
+
+  fillUniformBackground(p, col, motifCount, n, {
+    boundsX: 6.4,
+    boundsY: 4.6,
+    minZ: -4.4,
+    maxZ: 0.4,
+    hue: 0.1,
+    hueSpread: 0.08,
+    sat: 0.48,
+    light: 0.64,
+    hdrBoost: 1.36,
+    seed: 304,
+    centerPushZ: 1.1,
+  });
 };
 
-// VOXELS: layered building floors (grid-snapped).
-const voxels: Filler = (p, col, n) => {
-  const floors = 8, cols = 12, depth = 8;
-  for (let i = 0; i < n; i++) {
-    const f = Math.floor(Math.random() * floors);
-    const cx = Math.floor(Math.random() * cols);
-    const cz = Math.floor(Math.random() * depth);
-    const x = (cx / (cols - 1) - 0.5) * 1.8 + (Math.random() - 0.5) * 0.03;
-    const y = (f / (floors - 1) - 0.5) * 1.4 + (Math.random() - 0.5) * 0.03;
-    const z = (cz / (depth - 1) - 0.5) * 1.0 + (Math.random() - 0.5) * 0.03;
-    p[i * 3] = x; p[i * 3 + 1] = y; p[i * 3 + 2] = z;
-    c.setHSL(0.08 + Math.random() * 0.05, 0.5, 0.55);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
-  }
-};
+const voxels: Filler = (p, col, n) =>
+  fillUniformBackground(p, col, 0, n, {
+    boundsX: 6.5,
+    boundsY: 4.8,
+    minZ: -4.5,
+    maxZ: 0.4,
+    hue: 0.09,
+    hueSpread: 0.06,
+    sat: 0.56,
+    light: 0.64,
+    hdrBoost: 1.4,
+    seed: 204,
+    centerPushZ: 1.4,
+  });
 
-// MOTES: sparse volumetric drift.
-const motes: Filler = (p, col, n) => {
-  for (let i = 0; i < n; i++) {
-    p[i * 3]     = (Math.random() - 0.5) * 2.4;
-    p[i * 3 + 1] = (Math.random() - 0.5) * 1.6;
-    p[i * 3 + 2] = (Math.random() - 0.5) * 1.6;
-    c.setHSL(0.10, 0.4, 0.6);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
-  }
-};
+const motes: Filler = (p, col, n) =>
+  fillUniformBackground(p, col, 0, n, {
+    boundsX: 6.5,
+    boundsY: 4.8,
+    minZ: -4.5,
+    maxZ: 0.35,
+    hue: 0.1,
+    hueSpread: 0.08,
+    sat: 0.48,
+    light: 0.65,
+    hdrBoost: 1.4,
+    seed: 205,
+    centerPushZ: 1.5,
+  });
 
-// TOKENS: strung along a horizontal reading line, clustered like words.
-const tokens: Filler = (p, col, n) => {
-  const words = 9;
-  for (let i = 0; i < n; i++) {
-    const w = Math.floor(Math.random() * words);
-    const wx = (w / (words - 1) - 0.5) * 2.2;
-    p[i * 3]     = wx + (Math.random() - 0.5) * 0.09;
-    p[i * 3 + 1] = 0.0 + (Math.random() - 0.5) * 0.08;
-    p[i * 3 + 2] = (Math.random() - 0.5) * 0.08;
-    c.setHSL(0.85, 0.55, 0.7);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
-  }
-};
+const tokens: Filler = (p, col, n) =>
+  fillUniformBackground(p, col, 0, n, {
+    boundsX: 6.3,
+    boundsY: 4.6,
+    minZ: -4.4,
+    maxZ: 0.3,
+    hue: 0.85,
+    hueSpread: 0.08,
+    sat: 0.6,
+    light: 0.68,
+    hdrBoost: 1.4,
+    seed: 206,
+    centerPushZ: 1.65,
+  });
 
-// CHIPS: reasoning steps stacked as horizontal capsules.
-const chips: Filler = (p, col, n) => {
-  const rows = 5;
-  for (let i = 0; i < n; i++) {
-    const r = Math.floor(Math.random() * rows);
-    const width = 0.8 + r * 0.05;
-    p[i * 3]     = (Math.random() - 0.5) * width * 2;
-    p[i * 3 + 1] = 0.6 - r * 0.28 + (Math.random() - 0.5) * 0.03;
-    p[i * 3 + 2] = (Math.random() - 0.5) * 0.05;
-    c.setHSL(0.82, 0.5, 0.7);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
-  }
-};
+const chips: Filler = (p, col, n) =>
+  fillUniformBackground(p, col, 0, n, {
+    boundsX: 6.3,
+    boundsY: 4.6,
+    minZ: -4.4,
+    maxZ: 0.3,
+    hue: 0.82,
+    hueSpread: 0.08,
+    sat: 0.58,
+    light: 0.68,
+    hdrBoost: 1.4,
+    seed: 207,
+    centerPushZ: 1.65,
+  });
 
-// PULSES: neural graph with brighter emissive traveling energy.
-const pulses: Filler = (p, col, n) => {
-  graph(p, col, n);
-  for (let i = 0; i < n; i++) {
-    c.setHSL(0.58, 0.9, 0.75);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
-  }
-};
+const pulses: Filler = (p, col, n) =>
+  fillUniformBackground(p, col, 0, n, {
+    boundsX: 6.4,
+    boundsY: 4.6,
+    minZ: -4.4,
+    maxZ: 0.3,
+    hue: 0.57,
+    hueSpread: 0.09,
+    sat: 0.88,
+    light: 0.7,
+    hdrBoost: 1.44,
+    seed: 208,
+    centerPushZ: 1.65,
+  });
 
-// CLOUD: 3D embedding cloud — clusters of high-dim vectors.
+// CLOUD (vectorSearch): 65% spacious 6-cluster embedding nebula + 35% uniform background field.
 const cloud: Filler = (p, col, n) => {
+  const rng = mulberry32(401);
+  const motifCount = Math.floor(n * 0.65);
   const clusters = 6;
-  const centers: THREE.Vector3[] = [];
+  const centers: Array<[number, number, number]> = [];
   for (let k = 0; k < clusters; k++) {
-    centers.push(new THREE.Vector3(
-      (Math.random() - 0.5) * 1.6,
-      (Math.random() - 0.5) * 1.2,
-      (Math.random() - 0.5) * 1.2,
-    ));
+    const a = (k / clusters) * Math.PI * 2 + 0.25;
+    centers.push([
+      Math.cos(a) * 2.15,
+      Math.sin(a) * 1.25,
+      -0.95 + (rng() - 0.5) * 1.2,
+    ]);
   }
-  for (let i = 0; i < n; i++) {
+
+  for (let i = 0; i < motifCount; i++) {
     const k = i % clusters;
-    fib(i, n, tmp, 0.25 + Math.random() * 0.05);
-    p[i * 3]     = centers[k].x + tmp.x * (0.4 + Math.random() * 0.3);
-    p[i * 3 + 1] = centers[k].y + tmp.y * (0.4 + Math.random() * 0.3);
-    p[i * 3 + 2] = centers[k].z + tmp.z * (0.4 + Math.random() * 0.3);
-    c.setHSL(0.58, 0.6, 0.6 + (k / clusters) * 0.25);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+    const center = centers[k];
+    fib(i, motifCount, tmp, 0.42 + rng() * 0.16);
+    const spread = 0.82 + rng() * 0.62;
+    const idx = i * 3;
+    p[idx] = center[0] + tmp.x * spread;
+    p[idx + 1] = center[1] + tmp.y * spread;
+    p[idx + 2] = center[2] + tmp.z * spread;
+    c.setHSL(0.55 + (k / clusters) * 0.08, 0.68, 0.62 + (k / clusters) * 0.14);
+    col[idx] = c.r * 1.42;
+    col[idx + 1] = c.g * 1.42;
+    col[idx + 2] = c.b * 1.42;
   }
+
+  fillUniformBackground(p, col, motifCount, n, {
+    boundsX: 6.5,
+    boundsY: 4.8,
+    minZ: -4.5,
+    maxZ: 0.4,
+    hue: 0.58,
+    hueSpread: 0.07,
+    sat: 0.64,
+    light: 0.64,
+    hdrBoost: 1.38,
+    seed: 402,
+    centerPushZ: 0.7,
+  });
 };
 
-// FRUSTUMS: 4 camera cones converging on a subject.
+// FRUSTUMS (multiCam): 60% wide perimeter tracking beams + 40% uniform background field.
 const frustums: Filler = (p, col, n) => {
-  const cams = [
-    new THREE.Vector3(-1.2, 0.6, 0.8),
-    new THREE.Vector3(1.2, 0.6, 0.8),
-    new THREE.Vector3(-1.2, -0.6, -0.8),
-    new THREE.Vector3(1.2, -0.6, -0.8),
+  const rng = mulberry32(403);
+  const motifCount = Math.floor(n * 0.6);
+  const cams: Array<[number, number, number]> = [
+    [-2.75, 1.35, -0.5],
+    [2.75, 1.35, -0.5],
+    [-2.75, -1.25, -0.75],
+    [2.75, -1.25, -0.75],
   ];
-  const target = new THREE.Vector3(0, 0, 0);
-  for (let i = 0; i < n; i++) {
+
+  for (let i = 0; i < motifCount; i++) {
     const cam = cams[i % cams.length];
-    const t = Math.random();
-    const spread = 0.15 * t;
-    const dir = target.clone().sub(cam);
-    const pos = cam.clone().add(dir.multiplyScalar(t));
-    pos.x += (Math.random() - 0.5) * spread;
-    pos.y += (Math.random() - 0.5) * spread;
-    pos.z += (Math.random() - 0.5) * spread;
-    p[i * 3] = pos.x; p[i * 3 + 1] = pos.y; p[i * 3 + 2] = pos.z;
-    c.setHSL(0.58, 0.8, 0.65);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+    const t = rng() * 0.62;
+    const spread = 0.34 * t + 0.05;
+    const idx = i * 3;
+    p[idx] = cam[0] + (0 - cam[0]) * t + (rng() - 0.5) * spread;
+    p[idx + 1] = cam[1] + (0 - cam[1]) * t + (rng() - 0.5) * spread;
+    p[idx + 2] = cam[2] + (-1.4 - cam[2]) * t + (rng() - 0.5) * spread;
+    c.setHSL(0.57 + (rng() - 0.5) * 0.04, 0.82, 0.66);
+    col[idx] = c.r * 1.4;
+    col[idx + 1] = c.g * 1.4;
+    col[idx + 2] = c.b * 1.4;
   }
+
+  fillUniformBackground(p, col, motifCount, n, {
+    boundsX: 6.5,
+    boundsY: 4.8,
+    minZ: -4.5,
+    maxZ: 0.35,
+    hue: 0.58,
+    hueSpread: 0.07,
+    sat: 0.64,
+    light: 0.65,
+    hdrBoost: 1.38,
+    seed: 404,
+    centerPushZ: 1.2,
+  });
 };
 
-// MATCHES: 3 rectangular "crops" side by side, highlighting matches.
-const matches: Filler = (p, col, n) => {
-  const cards = 3;
-  for (let i = 0; i < n; i++) {
-    const k = i % cards;
-    const cx = (k - 1) * 0.9;
-    p[i * 3]     = cx + (Math.random() - 0.5) * 0.6;
-    p[i * 3 + 1] = (Math.random() - 0.5) * 0.9;
-    p[i * 3 + 2] = (Math.random() - 0.5) * 0.02;
-    c.setHSL(0.58, 0.65, 0.7);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
-  }
-};
+// MATCHES (reid): full-viewport uniform dispersion recessed cleanly behind ReidBoard.
+const matches: Filler = (p, col, n) =>
+  fillUniformBackground(p, col, 0, n, {
+    boundsX: 6.5,
+    boundsY: 4.8,
+    minZ: -4.5,
+    maxZ: 0.3,
+    hue: 0.56,
+    hueSpread: 0.08,
+    sat: 0.66,
+    light: 0.68,
+    hdrBoost: 1.4,
+    seed: 209,
+    centerPushZ: 1.75,
+  });
 
-// PIN: converging drop pin at a specific building location.
+// PIN (locateTarget): 60% spacious emerald-cyan convergence halo + 40% uniform background field.
 const pin: Filler = (p, col, n) => {
-  for (let i = 0; i < n; i++) {
-    const t = i / n;
-    const angle = Math.random() * Math.PI * 2;
-    const r = Math.pow(1 - t, 2) * 0.5;
-    p[i * 3]     = 0.4 + Math.cos(angle) * r;
-    p[i * 3 + 1] = 0.1 + (Math.random() - 0.5) * 0.02 - t * 0.4;
-    p[i * 3 + 2] = 0.0 + Math.sin(angle) * r * 0.4;
-    c.setHSL(0.02, 0.85, 0.6);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+  const rng = mulberry32(405);
+  const motifCount = Math.floor(n * 0.6);
+
+  for (let i = 0; i < motifCount; i++) {
+    const a = (i / motifCount) * Math.PI * 2 + (rng() - 0.5) * 0.25;
+    const band = rng();
+    const r = 1.7 + band * 1.15;
+    const idx = i * 3;
+    p[idx] = Math.cos(a) * r;
+    p[idx + 1] = Math.sin(a) * r * 0.62 - 0.05;
+    p[idx + 2] = -0.85 + Math.sin(a * 2) * 0.45 + (rng() - 0.5) * 0.5;
+    c.setHSL(0.44 + Math.cos(a) * 0.06, 0.85, 0.64 + rng() * 0.12);
+    col[idx] = c.r * 1.44;
+    col[idx + 1] = c.g * 1.44;
+    col[idx + 2] = c.b * 1.44;
   }
+
+  fillUniformBackground(p, col, motifCount, n, {
+    boundsX: 6.5,
+    boundsY: 4.8,
+    minZ: -4.5,
+    maxZ: 0.35,
+    hue: 0.48,
+    hueSpread: 0.1,
+    sat: 0.7,
+    light: 0.64,
+    hdrBoost: 1.38,
+    seed: 406,
+    centerPushZ: 1.0,
+  });
 };
 
-// HALO: soft ring behind results card.
-const halo: Filler = (p, col, n) => {
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2;
-    const r = 1.1 + (Math.random() - 0.5) * 0.15;
-    p[i * 3]     = Math.cos(a) * r;
-    p[i * 3 + 1] = Math.sin(a) * r * 0.6;
-    p[i * 3 + 2] = (Math.random() - 0.5) * 0.25;
-    c.setHSL(0.58, 0.7, 0.65 + Math.random() * 0.2);
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
-  }
-};
+// HALO (resultsUI): full-viewport uniform starfield with cool cyan-emerald gradient behind ResultPanel.
+const halo: Filler = (p, col, n) =>
+  fillUniformBackground(p, col, 0, n, {
+    boundsX: 6.5,
+    boundsY: 4.8,
+    minZ: -4.5,
+    maxZ: 0.35,
+    hue: 0.5,
+    hueSpread: 0.12,
+    sat: 0.7,
+    light: 0.68,
+    hdrBoost: 1.44,
+    seed: 210,
+    centerPushZ: 1.75,
+  });
 
 export const ATTRACTORS: Record<AttractorId, Filler> = {
-  logo, phone, scan, features, graph, twin, voxels, motes,
-  tokens, chips, pulses, cloud, frustums, matches, pin, halo,
+  logo,
+  phone,
+  scan,
+  features,
+  graph,
+  twin,
+  voxels,
+  motes,
+  tokens,
+  chips,
+  pulses,
+  cloud,
+  frustums,
+  matches,
+  pin,
+  halo,
 };
 
 /** Build cached target buffers for a fixed particle count. */
